@@ -23,11 +23,11 @@
 #define EPD_ORANGE 0x6
 
 // Pinos SPI
-#define PIN_SPI_SCK 46
-#define PIN_SPI_DIN 8
-#define PIN_SPI_CS 15
-#define PIN_SPI_BUSY 14
-#define PIN_SPI_RST 17
+#define PIN_SPI_SCK 8
+#define PIN_SPI_DIN 46
+#define PIN_SPI_CS 17
+#define PIN_SPI_BUSY 5
+#define PIN_SPI_RST 7
 #define PIN_SPI_DC 16
 #define SPI_FREQUENCY 40000000
 
