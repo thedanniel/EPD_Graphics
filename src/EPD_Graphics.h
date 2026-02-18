@@ -210,6 +210,7 @@ int EPD_Graphics::initInterface() {
   hspi.begin(PIN_SPI_SCK, -1, PIN_SPI_DIN, PIN_SPI_CS);
   hspi.beginTransaction(SPISettings(SPI_FREQUENCY, MSBFIRST, SPI_MODE0));
   reset();
+  delay(20);
   waitBusy();
   // SequÊncia de inicialização do display
   sendCommand(0xAA);
