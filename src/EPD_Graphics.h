@@ -50,7 +50,7 @@ private:
   // Funções de baixo nível
   void displayInternal();
   friend void displayUpdateTask(void* parameter);
-  void resetDisplay();
+  void reset();
   void sendCommand(uint8_t command);
   void sendData(uint8_t data);
   void sendDataBuffer(const uint8_t *data, size_t length);
@@ -72,7 +72,7 @@ public:
   // Controle do display
   void clearScreen(uint8_t color = EPD_WHITE);
   void display();
-  void sleep();
+  void sleepDisplay();
   void setRotation(uint8_t r);
   void waitBusy();
   
@@ -95,7 +95,7 @@ public:
   virtual size_t write(uint8_t c);
   
   // Desenho de texto
-  void drawChar(char c);
+  void drawChar(uint8_t c);
   void drawText(const char *text);
   void drawTextCentered(int16_t y, const char *text);
   
@@ -133,7 +133,7 @@ bool EPD_Graphics::begin() {
   // Alocar buffer de frame
   frameBuffer = (uint8_t * ) malloc(EPD_BUFFER_SIZE);
   if (!frameBuffer) {
-    Serial.println("ERRO: Falha ao alocar memÃ³ria para o buffer!");
+    Serial.println("ERRO: Falha ao alocar memória para o buffer!");
     return false;
   }
   bufferAllocated = true;
@@ -145,7 +145,7 @@ bool EPD_Graphics::begin() {
   }
   // Limpar buffer
   fillScreen(EPD_WHITE);
-  Serial.println("EPD_Graphics inicializado com sucesso!");
+  Serial.println("EPD_Graphics: Inicializado com sucesso!");
   return true;
 }
 
@@ -157,11 +157,12 @@ void EPD_Graphics::end() {
   }
 }
 
-void EPD_Graphics::resetDisplay() {
+void EPD_Graphics::reset() {
+  Serial.println("EPD_Graphics: Reset!");
   digitalWrite(PIN_SPI_RST, HIGH);
   delay(20);
   digitalWrite(PIN_SPI_RST, LOW);
-  delay(5);
+  delay(1);
   digitalWrite(PIN_SPI_RST, HIGH);
   delay(20);
 }
@@ -189,8 +190,16 @@ void EPD_Graphics::sendDataBuffer(const uint8_t * data, size_t length) {
 
 void EPD_Graphics::waitBusy() {
   while (!digitalRead(PIN_SPI_BUSY)) {
-    delay(10);
+    delay(1);
   }
+}
+
+void EPD_Graphics::sleepDisplay() {
+  Serial.println("EPD_Graphics: Sleep!");
+  sendCommand(0x07);
+  sendData(0xA5);
+  delay(10);
+  digitalWrite(PIN_SPI_RST, LOW); // Reset
 }
 
 int EPD_Graphics::initInterface() {
@@ -200,7 +209,7 @@ int EPD_Graphics::initInterface() {
   pinMode(PIN_SPI_BUSY, INPUT);
   hspi.begin(PIN_SPI_SCK, -1, PIN_SPI_DIN, PIN_SPI_CS);
   hspi.beginTransaction(SPISettings(SPI_FREQUENCY, MSBFIRST, SPI_MODE0));
-  resetDisplay();
+  reset();
   waitBusy();
   // SequÊncia de inicialização do display
   sendCommand(0xAA);
@@ -272,6 +281,57 @@ int EPD_Graphics::initInterface() {
   return 0;
 }
 
+// Task que executa a atualização - FORA da classe, DEPOIS da declaração
+void displayUpdateTask(void* parameter) {
+    EPD_Graphics* epd = (EPD_Graphics*)parameter;
+    
+    // Executar atualização do display
+    epd->displayInternal();
+    
+    // Deletar a task quando terminar
+    vTaskDelete(NULL);
+}
+
+// Método público que cria a task
+void EPD_Graphics::display() {
+    xTaskCreatePinnedToCore(
+        displayUpdateTask,
+        "DisplayUpdate",
+        8192,  // 8KB de stack
+        this,
+        1,     // Prioridade
+        NULL,
+        1      // Core 1
+    );
+}
+
+// Método PRIVADO que faz o trabalho pesado
+void EPD_Graphics::displayInternal() {
+    // Power ON
+    Serial.println("EPD_Graphics: Ligando...");
+    sendCommand(0x04);
+    waitBusy();
+    
+    // Enviar dados do buffer
+    Serial.println("EPD_Graphics: Enviando frame buffer...");
+    sendCommand(0x10);
+    sendDataBuffer(frameBuffer, EPD_BUFFER_SIZE);
+    
+    // Refresh
+    Serial.println("EPD_Graphics: Atualizando tela...");
+    sendCommand(0x12);
+    sendData(0x00);
+    waitBusy();
+    
+    // Power OFF
+    Serial.println("EPD_Graphics: Desligando...");
+    sendCommand(0x02);
+    sendData(0x00);
+    waitBusy();
+    
+    Serial.println("EPD_Graphics: Finalizado!");
+}
+
 void EPD_Graphics::getRotatedCoords(int16_t x, int16_t y, int16_t *rx, int16_t *ry) {
   switch (rotation) {
     case 0: // 0 graus (normal)
@@ -321,58 +381,6 @@ uint8_t EPD_Graphics::getPixelFromBuffer(int16_t x, int16_t y) {
   } else {
     return frameBuffer[index] & 0x0F;
   }
-}
-
-// Task que executa a atualização - FORA da classe, DEPOIS da declaração
-void displayUpdateTask(void* parameter) {
-    EPD_Graphics* epd = (EPD_Graphics*)parameter;
-    
-    // Executar atualização do display
-    epd->displayInternal();
-    
-    // Deletar a task quando terminar
-    vTaskDelete(NULL);
-}
-
-// Método público que cria a task
-void EPD_Graphics::display() {
-    xTaskCreatePinnedToCore(
-        displayUpdateTask,
-        "DisplayUpdate",
-        8192,  // 8KB de stack
-        this,
-        1,     // Prioridade
-        NULL,
-        1      // Core 1
-    );
-}
-
-// Método PRIVADO que faz o trabalho pesado
-void EPD_Graphics::displayInternal() {
-    waitBusy();
-    // Power ON
-    Serial.println("Display: Ligando...");
-    sendCommand(0x04);
-    waitBusy();
-    
-    // Enviar dados do buffer
-    Serial.println("Display: Enviando frame buffer...");
-    sendCommand(0x10);
-    sendDataBuffer(frameBuffer, EPD_BUFFER_SIZE);
-    
-    // Refresh
-    Serial.println("Display: Atualizando tela...");
-    sendCommand(0x12);
-    sendData(0x00);
-    waitBusy();
-    
-    // Power OFF
-    Serial.println("Display: Desligando...");
-    sendCommand(0x02);
-    sendData(0x00);
-    waitBusy();
-    
-    Serial.println("Display atualizado!");
 }
 
 void EPD_Graphics::fillScreen(uint8_t color) {
@@ -629,8 +637,8 @@ const uint8_t font5x7[][5] = {
   {0x44, 0x28, 0x10, 0x28, 0x44}, // x 120
   {0x0C, 0x50, 0x50, 0x50, 0x3C}, // y 121
   {0x44, 0x64, 0x54, 0x4C, 0x44}, // z 122
-      // 128 - Ç (cedilha)
-    {0x3E, 0x41, 0x41, 0x41, 0x32},  // C + cedilha simplificada
+      // 128 - Ç (cedilha)  (corpo = 'C', bit7 na col2 = haste do cedilha)
+    {0x3E, 0x41, 0xC1, 0x41, 0x22},
     
     // 129 - ü
     {0x3C, 0x40, 0x42, 0x20, 0x7C},
@@ -650,8 +658,8 @@ const uint8_t font5x7[][5] = {
     // 134 - å (não usado no português)
     {0x20, 0x54, 0x55, 0x54, 0x79},
     
-    // 135 - ç
-    {0x38, 0x44, 0x44, 0x44, 0x28},
+    // 135 - ç  (corpo = 'c', bit7 nos cols 1+2 = gancho do cedilha)
+    {0x38, 0xC4, 0xC4, 0x44, 0x20},
     
     // 136 - ê
     {0x38, 0x55, 0x54, 0x55, 0x18},
@@ -755,7 +763,7 @@ void EPD_Graphics::setTextColor(uint8_t c, uint8_t bg) {
   text_bgcolor = bg;
 }
 
-void EPD_Graphics::drawChar(char c) {
+void EPD_Graphics::drawChar(uint8_t c) {
     if (gfxFont) {
         // Renderizar usando fonte GFX customizada
         if (c < gfxFont->first || c > gfxFont->last) {
@@ -833,7 +841,7 @@ void EPD_Graphics::drawText(const char * text) {
       cursor_x = initial_x; // Retorna ao X inicial
       cursor_y += 8 * text_size; // Move para a próxima linha (altura do caractere Ã© 8)
     } else {
-      drawChar( * text); // Desenha o caractere na posição atual do cursor
+      drawChar((uint8_t)*text); // Desenha o caractere na posição atual do cursor
       cursor_x += 6 * text_size; // Avançaa o cursor (largura do caractere Ã© 6)
     }
     text++;
@@ -934,12 +942,6 @@ size_t EPD_Graphics::write(uint8_t c) {
     }
     
     return 1;
-}
-
-void EPD_Graphics::sleep() {
-  sendCommand(0x02);
-  sendData(0x00);
-  waitBusy();
 }
 
 #endif // EPD_GRAPHICS_H
