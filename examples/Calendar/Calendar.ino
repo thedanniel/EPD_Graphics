@@ -1,129 +1,116 @@
-#include "EPD_Graphics.h"
-#include <NTPClient.h>
+// Calendário do mês com feriados nacionais.
+// Conecta no WiFi, pega a hora por NTP, desenha o mês, atualiza o painel e
+// coloca o painel para dormir. Depois redesenha sozinho quando o dia muda.
+
 #include <WiFi.h>
-#include <WiFiUdp.h>
+#include <time.h>
+#include <EPD_Graphics.h>
+#include <Fonts/FreeSansBold12pt7b.h>
+#include "feriados.h"
+
+const char *WIFI_SSID = "SEU_WIFI";
+const char *WIFI_SENHA = "SUA_SENHA";
+
+#define FUSO_HORARIO "<-03>3"  // Brasília, sem horário de verão
+#define NTP_SERVIDOR "a.st1.ntp.br"
 
 EPD_Graphics display;
 
-#define BISSEXTO(Y) ((Y > 0) && !(Y % 4) && ((Y % 100) || !(Y % 400)))
+static const char *const MESES[] = {
+  "JANEIRO", "FEVEREIRO", "MARÇO", "ABRIL", "MAIO", "JUNHO",
+  "JULHO", "AGOSTO", "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO"
+};
 
-const char *ssid = "ssid";
-const char *password = "password";
+int diaDesenhado = 0;
 
-WiFiUDP ntpUDP;
-NTPClient timeClient(ntpUDP, "a.st1.ntp.br", -10800, 60000);
+void desenharCalendario(const struct tm &agora) {
+  const int dia = agora.tm_mday;
+  const int mes = agora.tm_mon + 1;
+  const int ano = agora.tm_year + 1900;
+  const int primeiroDiaSemana = (agora.tm_wday - (dia - 1) % 7 + 7) % 7;
 
-char *Meses[12] = { "JANEIRO", "FEVEREIRO", "MARÇO", "ABRIL", "MAIO", "JUNHO", "JULHO", "AGOSTO", "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO" };
-int diasmeses[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+  Feriado feriados[MAX_FERIADOS_MES];
+  int totalFeriados = feriadosDoMes(mes, ano, feriados);
+  bool ehFeriado[32] = {};
+  for (int i = 0; i < totalFeriados; i++) ehFeriado[feriados[i].dia] = true;
+
+  display.setRotation(3);  // retrato: 480 x 800
+  display.clearScreen(EPD_WHITE);
+
+  // Cabeçalho
+  display.setFont(&FreeSansBold12pt7b);
+  display.fillRect(20, 20, 440, 34, EPD_RED);
+  display.setTextColor(EPD_WHITE);
+  display.setCursor(36, 45);
+  display.print(MESES[mes - 1]);  // UTF-8: o "Ç" de MARÇO é desenhado pela biblioteca
+  display.setCursor(386, 45);
+  display.print(ano);
+
+  // Dias da semana
+  static const char INICIAIS[] = "DSTQQSS";
+  for (int i = 0; i < 7; i++) {
+    display.setTextColor(i == 0 ? EPD_RED : EPD_BLACK);
+    display.setCursor(i * 62 + 45, 89);
+    display.print(INICIAIS[i]);
+  }
+
+  // Dias do mês: domingos e feriados em vermelho, hoje destacado
+  int y = 129;
+  for (int d = 1; d <= diasNoMes(mes, ano); d++) {
+    int diaSemana = (primeiroDiaSemana + d - 1) % 7;
+    if (d == dia) {
+      display.fillRect(diaSemana * 62 + 32, y - 26, 42, 36, EPD_RED);
+      display.setTextColor(EPD_WHITE);
+    } else {
+      display.setTextColor((diaSemana == 0 || ehFeriado[d]) ? EPD_RED : EPD_BLACK);
+    }
+    display.setCursor(diaSemana * 62 + 40, y);
+    if (d < 10) display.print('0');
+    display.print(d);
+    if (diaSemana == 6) y += 45;
+  }
+
+  // Legenda dos feriados na fonte padrão 5x8 (tem acentos)
+  display.setFont();
+  display.setTextSize(2);
+  display.setTextColor(EPD_RED);
+  int yLegenda = 420;
+  for (int i = 0; i < totalFeriados; i++) {
+    display.setCursor(32, yLegenda);
+    display.printf("%u - %s", feriados[i].dia, feriados[i].nome);
+    yLegenda += 20;
+  }
+  display.setTextSize(1);
+
+  display.update();          // envia o buffer; o refresh (~30 s) segue em segundo plano
+  display.waitForUpdate();
+  display.sleepDisplay();    // o próximo update() acorda o painel sozinho
+  diaDesenhado = dia;
+}
 
 void setup() {
   Serial.begin(115200);
 
   if (!display.begin()) {
-    Serial.println("Erro ao inicializar display!");
-    while (1)
-      ;
+    Serial.println("Erro ao inicializar o display");
+    while (true) delay(100);
   }
 
-  WiFi.begin(ssid, password);
-
+  WiFi.begin(WIFI_SSID, WIFI_SENHA);
+  Serial.print("Conectando");
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
   }
-  Serial.print("Conectado");
-  timeClient.begin();
-  timeClient.update();
+  Serial.println(" conectado");
 
-  display.clearScreen(EPD_WHITE);
-  display.setRotation(3);
-  calendario();
-
-  display.display();
+  configTzTime(FUSO_HORARIO, NTP_SERVIDOR, "pool.ntp.org");
 }
 
-void loop(){};
-
-void calendario() {
-  if (BISSEXTO(timeClient.Ano())) {
-    diasmeses[1] = 29;
-  } else {
-    diasmeses[1] = 28;
+void loop() {
+  struct tm agora;
+  if (getLocalTime(&agora, 1000) && agora.tm_mday != diaDesenhado) {
+    desenharCalendario(agora);
   }
-  int x, y;
-  x = 22;
-  y = 140;
-  display.setTextSize(2);
-  display.setTextColor(EPD_BLACK);
-  display.setCursor(30, 40);
-  display.print(Meses[timeClient.Mes() - 1]);
-  display.setCursor(360, 40);
-  display.print(timeClient.Ano());
-  display.setCursor(45, 90);
-  display.setTextColor(EPD_BLACK);
-  display.print("D");
-  display.setTextColor(EPD_BLACK);
-  display.setCursor(105, 90);
-  display.print("S");
-  display.setCursor(165, 90);
-  display.print("T");
-  display.setCursor(225, 90);
-  display.print("Q");
-  display.setCursor(288, 90);
-  display.print("Q");
-  display.setCursor(350, 90);
-  display.print("S");
-  display.setCursor(410, 90);
-  display.print("S");
-  for (int j = 0; j < diasmeses[timeClient.Mes() - 1]; j++) {
-    display.setCursor((diaDaSemana(j + 1, timeClient.Mes(), timeClient.Ano()) * 62) + 28, y);
-    if (j + 1 == timeClient.Dia()) {
-      display.drawRect((diaDaSemana(j + 1, timeClient.Mes(), timeClient.Ano()) * 62) + 9, y - 12, 60, 40, EPD_RED);
-      display.drawRect((diaDaSemana(j + 1, timeClient.Mes(), timeClient.Ano()) * 62) + 10, y - 13, 60, 40, EPD_RED);
-    }
-    if ((diaDaSemana(j + 1, timeClient.Mes(), timeClient.Ano()) == 0) ||  // 1. Domingo (Dia da semana 0)
-        // 2. Feriados (Dia do Mês sendo iterado e Mês Atual)
-        (j + 1 == 1 && timeClient.Mes() == 1) ||    // 01/JAN
-        (j + 1 == 21 && timeClient.Mes() == 4) ||   // 21/ABR
-        (j + 1 == 1 && timeClient.Mes() == 5) ||    // 01/MAI
-        (j + 1 == 7 && timeClient.Mes() == 9) ||    // 07/SET
-        (j + 1 == 12 && timeClient.Mes() == 10) ||  // 12/OUT
-        (j + 1 == 2 && timeClient.Mes() == 11) ||   // 02/NOV
-        (j + 1 == 15 && timeClient.Mes() == 11) ||  // 15/NOV
-        (j + 1 == 20 && timeClient.Mes() == 11) ||  // 20/NOV
-        (j + 1 == 25 && timeClient.Mes() == 12)     // 25/DEZ (Natal)
-    ) {
-      display.setTextColor(EPD_RED);
-      imprimeNumero(j + 1);
-    } else if (diaDaSemana(j + 1, timeClient.Mes(), timeClient.Ano()) == 6) {
-      imprimeNumero(j + 1);
-      y += 50;
-    } else {
-      display.setTextColor(EPD_BLACK);
-      imprimeNumero(j + 1);
-    }
-  }
-  display.setTextSize(1);
-  display.setTextColor(EPD_RED);
-  display.setCursor(30, 440);
-  feriado(timeClient.Mes());
-}
-
-void imprimeNumero(int numero) {
-  if (numero < 10)
-    display.print('0');   // OK: Envia o caractere '0'
-  display.print(numero);  // ERRO: Envia o valor inteiro (ex: 1, 15, 30) como código ASCII
-}
-
-int diaDaSemana(uint8_t dia, uint8_t mes, uint16_t ano) {
-  uint16_t meses[] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365 };
-
-  uint32_t dias = ano * 365;  // days until year
-  for (uint16_t i = 4; i < ano; i += 4) {
-    if (BISSEXTO(i)) dias++;  // adjust leap years
-  }
-
-  dias += meses[mes - 1] + dia;
-  if ((mes > 2) && BISSEXTO(ano)) dias++;
-  return ((dias + 6) % 7);
+  delay(10000);
 }
